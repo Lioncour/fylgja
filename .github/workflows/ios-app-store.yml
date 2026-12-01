@@ -1,18 +1,39 @@
 name: iOS App Store
 
-# macOS minutes are the expensive part. Run this by hand from the Actions tab
-# so a push does not start a 20-minute build.
+# Builds the iOS app, signs it with Apple's cloud signing, and uploads it to
+# App Store Connect, where it shows up in TestFlight once Apple has processed
+# it (usually 5–30 minutes after the run finishes).
+#
+# macOS minutes are the expensive part, so this only runs by hand from the
+# Actions tab (or `gh workflow run ios-app-store.yml`).
+#
+# Required repository secrets (App Store Connect → Users and Access →
+# Integrations → App Store Connect API → Team Keys, a key with the Admin role,
+# which cloud signing needs):
+#   ASC_KEY_ID       the key's Key ID
+#   ASC_ISSUER_ID    the Issuer ID shown above the key list
+#   ASC_PRIVATE_KEY  the full contents of the downloaded AuthKey_<id>.p8 file
 on:
   workflow_dispatch:
+    inputs:
+      upload:
+        description: "Upload to App Store Connect (off: only attach the IPA to the run)"
+        type: boolean
+        default: true
 
 concurrency:
   group: ios-app-store
   cancel-in-progress: true
 
+env:
+  APPLE_TEAM_ID: YQ3BBCJN97
+
 jobs:
-  build-ipa:
-    name: Build signed IPA
-    runs-on: macos-15
+  build:
+    name: Build and upload
+    # App Store Connect only accepts builds made with the iOS 26 SDK (Xcode 26)
+    # or later; macOS 26 runners ship with it as the default Xcode.
+    runs-on: macos-26
     timeout-minutes: 45
 
     steps:
@@ -21,22 +42,28 @@ jobs:
 
       - name: Check required secrets
         env:
-          IOS_BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 }}
-          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
-          IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: |
           missing=0
-          for name in IOS_BUILD_CERTIFICATE_BASE64 IOS_P12_PASSWORD IOS_PROVISION_PROFILE_BASE64 APPLE_TEAM_ID IOS_PROFILE_NAME; do
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY; do
             if [ -z "${!name}" ]; then
               echo "::error::Missing GitHub secret: $name"
               missing=1
             fi
           done
           if [ "$missing" -ne 0 ]; then
-            echo "Add the secrets under Settings → Secrets and variables → Actions."
-            echo "On Windows, run: .github/scripts/prepare-ios-signing.ps1"
+            echo "Add them under Settings → Secrets and variables → Actions (see the top of this file)."
+            exit 1
+          fi
+
+      - name: Check Xcode version
+        run: |
+          xcodebuild -version
+          major=$(xcodebuild -version | head -1 | sed -E 's/Xcode ([0-9]+).*/\1/')
+          if [ "$major" -lt 26 ]; then
+            echo "::error::Xcode $major is too old for App Store Connect uploads; Xcode 26 or later is required."
             exit 1
           fi
 
@@ -44,108 +71,113 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: "3.41.1"
+          flutter-version: "3.47.5"
           cache: true
 
-      - name: Install Dart/iOS deps
+      - name: Work out version and build number
+        id: version
+        run: |
+          # The version shown in the App Store comes from pubspec.yaml (the part
+          # before "+"). The build number only has to grow with every upload, so
+          # it follows the run number instead of pubspec's Android version code.
+          build_name=$(grep -E '^version:' pubspec.yaml | sed -E 's/version: *([^+]+).*/\1/')
+          build_number=$((100 + GITHUB_RUN_NUMBER))
+          echo "build_name=$build_name" >> "$GITHUB_OUTPUT"
+          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
+          echo "Building version $build_name ($build_number)"
+
+      - name: Install dependencies
         run: |
           flutter pub get
           cd ios
           pod install --repo-update
 
-      - name: Install Apple certificate and provisioning profile
-        env:
-          BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 }}
-          P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
-          BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+      - name: Generate Flutter build settings
         run: |
-          CERTIFICATE_PATH="$RUNNER_TEMP/build_certificate.p12"
-          PP_PATH="$RUNNER_TEMP/build_pp.mobileprovision"
-          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(openssl rand -base64 24)"
+          flutter build ios --release --config-only \
+            --build-name=${{ steps.version.outputs.build_name }} \
+            --build-number=${{ steps.version.outputs.build_number }}
 
-          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$CERTIFICATE_PATH"
-          echo -n "$BUILD_PROVISION_PROFILE_BASE64" | base64 --decode -o "$PP_PATH"
-
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security import "$CERTIFICATE_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security list-keychain -d user -s "$KEYCHAIN_PATH"
-
-          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          UUID=$(security cms -D -i "$PP_PATH" | plutil -extract UUID raw -)
-          cp "$PP_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
-          echo "Installed provisioning profile UUID=$UUID"
-
-      - name: Configure signing for App Store
+      - name: Write App Store Connect API key
         env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
         run: |
-          python3 - <<PY
-          from pathlib import Path
-          import os
-          import re
-          team = os.environ["APPLE_TEAM_ID"]
-          profile = os.environ["IOS_PROFILE_NAME"]
-          p = Path("ios/Runner.xcodeproj/project.pbxproj")
-          text = p.read_text()
-          # The project sets a team for local builds; replace it with the secret's.
-          text = re.sub(r"\n\t+DEVELOPMENT_TEAM = \w+;", "", text)
-          needle = "PRODUCT_BUNDLE_IDENTIFIER = no.janandersekroll.fylgja;"
-          insert = (
-              "CODE_SIGN_STYLE = Manual;\n"
-              "\t\t\t\tCODE_SIGN_IDENTITY = \"Apple Distribution\";\n"
-              f"\t\t\t\tDEVELOPMENT_TEAM = {team};\n"
-              f"\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = \"{profile}\";\n"
-              "\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = no.janandersekroll.fylgja;"
-          )
-          if needle not in text:
-              raise SystemExit("Could not find iOS bundle id in project.pbxproj")
-          p.write_text(text.replace(needle, insert))
-          PY
+          key_path="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$key_path"
+          chmod 600 "$key_path"
+          echo "ASC_KEY_PATH=$key_path" >> "$GITHUB_ENV"
 
-          cat > ios/ExportOptions.plist <<EOF
+      - name: Archive
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          # -allowProvisioningUpdates with the API key lets Xcode create the
+          # distribution certificate and App Store profile in the cloud, so no
+          # certificate or profile has to be exported and stored as a secret.
+          xcodebuild archive \
+            -workspace ios/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/Runner.xcarchive" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID"
+
+      - name: Export and upload
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          DESTINATION: ${{ inputs.upload && 'upload' || 'export' }}
+        run: |
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
             <key>method</key>
-            <string>app-store</string>
+            <string>app-store-connect</string>
+            <key>destination</key>
+            <string>${DESTINATION}</string>
             <key>teamID</key>
             <string>${APPLE_TEAM_ID}</string>
             <key>signingStyle</key>
-            <string>manual</string>
-            <key>signingCertificate</key>
-            <string>Apple Distribution</string>
-            <key>compileBitcode</key>
-            <false/>
-            <key>uploadBitcode</key>
-            <false/>
+            <string>automatic</string>
             <key>uploadSymbols</key>
             <true/>
-            <key>provisioningProfiles</key>
-            <dict>
-              <key>no.janandersekroll.fylgja</key>
-              <string>${IOS_PROFILE_NAME}</string>
-            </dict>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
           </dict>
           </plist>
           EOF
 
-      - name: Build App Store IPA
-        run: |
-          flutter build ipa \
-            --build-name=1.0.29 \
-            --build-number=89 \
-            --export-options-plist=ios/ExportOptions.plist
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Runner.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
-      - name: Upload IPA
+          if [ "$DESTINATION" = "upload" ]; then
+            echo "### Uploaded Fylgja ${{ steps.version.outputs.build_name }} (${{ steps.version.outputs.build_number }})" >> "$GITHUB_STEP_SUMMARY"
+            echo "It appears in App Store Connect → TestFlight once Apple has processed it." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Attach IPA to the run
+        if: ${{ !inputs.upload }}
         uses: actions/upload-artifact@v4
         with:
-          name: fylgja-ios-appstore
-          path: build/ios/ipa/*.ipa
+          name: fylgja-ios-${{ steps.version.outputs.build_name }}-${{ steps.version.outputs.build_number }}
+          path: ${{ runner.temp }}/export/*.ipa
           if-no-files-found: error
           retention-days: 14
+
+      - name: Remove API key
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
