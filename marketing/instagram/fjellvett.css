@@ -1,0 +1,30 @@
+@import url("https://fonts.googleapis.com/css2?family=Karla:wght@400;500;700;800&display=swap");
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1080px; height: 1350px; overflow: hidden; }
+body { font-family: "Karla", "Segoe UI", sans-serif; display: flex; background: #4A3F55; }
+.text {
+  width: 540px; height: 1350px; padding: 84px 44px 64px 64px;
+  display: flex; flex-direction: column;
+  background: #4A3F55; color: #F5ECEB;
+}
+.shot { width: 540px; height: 1350px; object-fit: cover; object-position: 50% 50%; display: block; }
+.kicker {
+  font-size: 30px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase;
+  color: #D4AF37; line-height: 1.25;
+}
+h1 { margin-top: 40px; font-size: 84px; line-height: 1.02; font-weight: 800; letter-spacing: -.03em; color: #F6EEA1; }
+p.lead { margin-top: 44px; font-size: 40px; line-height: 1.28; font-weight: 500; }
+.note { margin-top: 36px; font-size: 26px; line-height: 1.35; color: #D9D5D8; }
+.foot { margin-top: auto; display: flex; align-items: center; gap: 22px; }
+.logo {
+  flex: none; width: 76px; height: 76px; border-radius: 50%;
+  background: conic-gradient(from 0deg, #EAD24A 0deg, #D4AF37 120deg, #A9832A 250deg, #6E4310 360deg);
+}
+.foot b { display: block; font-size: 38px; font-weight: 700; color: #F6EEA1; letter-spacing: .01em; }
+.foot span { display: block; font-size: 24px; color: #F5ECEB; }
+
+body.light .text { background: #F6EEA1; color: #4B3C52; }
+body.light .kicker { color: #8A6B12; }
+body.light h1 { color: #4B3C52; }
+body.light .note { color: #6b5d70; }
+body.light .foot b, body.light .foot span { color: #4B3C52; }

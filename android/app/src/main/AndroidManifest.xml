@@ -5,24 +5,24 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Force-remove inherited plugin permissions we do not use -->
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+        tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Location permissions for GPS coordinates -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <!-- Audio permissions for background playback -->
+    <!-- Audio permissions for alert sound playback -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <!-- Critical for background audio playback -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Additional permissions for standby mode and Doze Mode -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
-    <uses-permission android:name="android.permission.REQUEST_DISABLE_KEYGUARD" />
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <!-- Critical for Doze Mode bypass -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.QUICKBOOT_POWERON" />
@@ -56,11 +56,19 @@
         <!-- Background service for connectivity monitoring -->
         <service
             android:name="id.flutter.flutter_background_service.BackgroundService"
-            android:foregroundServiceType="dataSync|mediaPlayback"
+            android:foregroundServiceType="specialUse"
             android:exported="false"
             android:stopWithTask="false"
             android:directBootAware="true"
-            tools:replace="android:exported" />
+            tools:replace="android:exported,android:foregroundServiceType">
+            <!-- Justification: Real-time network connectivity monitoring that alerts users
+                 when coverage becomes available. Requires continuous foreground execution to
+                 reliably detect connectivity changes in Doze mode and standby. Users explicitly
+                 start and stop monitoring through the app UI. -->
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Kontinuerlig overvaaking av nettverksdekning i bakgrunnen, startet og stoppet av brukeren, som varsler naar dekning igjen er tilgjengelig. Continuous user-initiated network coverage monitoring that alerts the user when connectivity returns." />
+        </service>
             
         <!-- Boot receiver for Doze Mode bypass -->
         <receiver
@@ -75,11 +83,13 @@
             </intent-filter>
         </receiver>
         
-        <!-- Coverage receiver for background service alerts -->
+        <!-- Coverage receiver for background service alerts.
+             Not exported: the only sender is this app, and the receiver starts a
+             looping alarm. -->
         <receiver
             android:name=".CoverageReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter android:priority="1000">
                 <action android:name="no.fylgja.app.COVERAGE_FOUND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -91,8 +101,12 @@
             android:name=".ConnectivityMonitoringService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="dataSync"
-            android:stopWithTask="false" />
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Kontinuerlig overvaaking av nettverksdekning i bakgrunnen, startet og stoppet av brukeren, som varsler naar dekning igjen er tilgjengelig. Continuous user-initiated network coverage monitoring that alerts the user when connectivity returns." />
+        </service>
             
         <!-- Notification channel for background service -->
         <meta-data

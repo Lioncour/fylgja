@@ -9,35 +9,28 @@ class CoverageReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "CoverageReceiver"
         const val ACTION_COVERAGE_FOUND = "no.fylgja.app.COVERAGE_FOUND"
+
+        /// Set by senders that have already started the alert themselves, so
+        /// the same detection does not produce two overlapping alarms.
+        const val EXTRA_ALERT_ALREADY_STARTED = "alert_already_started"
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        Log.d(TAG, "===== COVERAGE RECEIVER CALLED =====")
-        Log.d(TAG, "CoverageReceiver: Timestamp: ${System.currentTimeMillis()}")
-        Log.d(TAG, "CoverageReceiver: Intent action: ${intent.action}")
-        Log.d(TAG, "CoverageReceiver: Context: $context")
-        
-        if (intent.action == ACTION_COVERAGE_FOUND) {
-            Log.d(TAG, "CoverageReceiver: ✅ Intent action matches!")
-            Log.d(TAG, "CoverageReceiver: Creating NotificationHelper...")
-            
-            try {
-                val notificationHelper = NotificationHelper(context)
-                Log.d(TAG, "CoverageReceiver: NotificationHelper created")
-                Log.d(TAG, "CoverageReceiver: Calling showCoverageNotification()...")
-                
-                notificationHelper.showCoverageNotification()
-                
-                Log.d(TAG, "CoverageReceiver: ✅ Notification triggered successfully!")
-                Log.d(TAG, "CoverageReceiver: ===== RECEIVER COMPLETE =====")
-            } catch (e: Exception) {
-                Log.e(TAG, "CoverageReceiver: ❌ ERROR showing notification: ${e.message}")
-                e.printStackTrace()
-                Log.e(TAG, "CoverageReceiver: Stack trace:", e)
-            }
-        } else {
-            Log.w(TAG, "CoverageReceiver: ❌ Intent action doesn't match. Expected: $ACTION_COVERAGE_FOUND, Got: ${intent.action}")
+        if (intent.action != ACTION_COVERAGE_FOUND) {
+            Log.w(TAG, "Ignoring unexpected action: ${intent.action}")
+            return
+        }
+
+        if (intent.getBooleanExtra(EXTRA_ALERT_ALREADY_STARTED, false)) {
+            Log.d(TAG, "Alert already started by the sender - not starting a second one")
+            return
+        }
+
+        try {
+            NotificationHelper(context).showCoverageNotification()
+            Log.d(TAG, "Coverage notification triggered")
+        } catch (e: Exception) {
+            Log.e(TAG, "Error showing coverage notification", e)
         }
     }
 }
-

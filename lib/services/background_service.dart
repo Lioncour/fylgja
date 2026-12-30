@@ -44,22 +44,6 @@ class BackgroundService {
     AppLogger.info('Background service will start when invoked');
   }
   
-  static Future<void> startBackgroundService() async {
-    if (_serviceInstance != null) {
-      AppLogger.info('Attempting to start background service...');
-      try {
-        // Try to start the service by sending an event
-        // The service will auto-start if not already running
-        _serviceInstance!.invoke('startService');
-        AppLogger.info('startService event sent');
-      } catch (e) {
-        AppLogger.error('Error starting background service', e);
-      }
-    } else {
-      AppLogger.error('Background service not initialized');
-    }
-  }
-  
   @pragma('vm:entry-point')
   static Future<bool> onIosBackground(ServiceInstance service) async {
     WidgetsFlutterBinding.ensureInitialized();

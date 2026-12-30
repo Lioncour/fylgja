@@ -21,6 +21,11 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.EventChannel
 
 class MainActivity: FlutterActivity() {
+    companion object {
+        private const val PREFS_NAME = "fylgja_native_prefs"
+        private const val KEY_BATTERY_PROMPT_SHOWN = "battery_prompt_shown"
+    }
+
     private val CHANNEL = "fylgja/notifications"
     private val CONNECTIVITY_CHANNEL = "fylgja/connectivity"
     private val EVENT_CHANNEL = "fylgja/events"
@@ -39,6 +44,30 @@ class MainActivity: FlutterActivity() {
         }
     }
     
+    /// Asks the user to exempt Fylgja from battery optimization, once, and only
+    /// after they have started monitoring - so the system dialog arrives with a
+    /// reason the user can connect it to. Skipped entirely if already exempt.
+    private fun maybeRequestBatteryOptimizationExemption() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_BATTERY_PROMPT_SHOWN, false)) return
+
+        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (powerManager.isIgnoringBatteryOptimizations(packageName)) return
+
+        prefs.edit().putBoolean(KEY_BATTERY_PROMPT_SHOWN, true).apply()
+
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        try {
+            startActivity(intent)
+        } catch (e: Exception) {
+            println("MainActivity: Could not request battery optimization exemption: ${e.message}")
+        }
+    }
+
     private fun sendCoverageAlertBroadcast() {
         println("MainActivity: Creating broadcast intent...")
         val intent = Intent(CoverageReceiver.ACTION_COVERAGE_FOUND)
@@ -89,21 +118,9 @@ class MainActivity: FlutterActivity() {
             }
         }
         
-        // Request to ignore battery optimizations for better standby mode operation
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (!powerManager.isIgnoringBatteryOptimizations(packageName)) {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                    data = Uri.parse("package:$packageName")
-                }
-                try {
-                    startActivity(intent)
-                    println("MainActivity: Requested battery optimization exemption")
-                } catch (e: Exception) {
-                    println("MainActivity: Could not request battery optimization exemption: ${e.message}")
-                }
-            }
-        }
+        // Battery optimization exemption is no longer requested here - see
+        // maybeRequestBatteryOptimizationExemption(), which runs once after the
+        // user starts their first search.
         
         // Make status bar transparent
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
@@ -151,6 +168,7 @@ class MainActivity: FlutterActivity() {
                 "startMonitoring" -> {
                     println("MainActivity: Starting native connectivity service...")
                     ConnectivityMonitoringService.startService(this)
+                    maybeRequestBatteryOptimizationExemption()
                     println("MainActivity: ✅ Service start requested")
                     result.success(null)
                 }
