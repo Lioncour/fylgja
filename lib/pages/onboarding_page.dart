@@ -32,7 +32,6 @@ class OnboardingPage extends StatefulWidget {
 class _OnboardingPageState extends State<OnboardingPage> with TickerProviderStateMixin {
   late AnimationController _rotationController;
   late Animation<double> _rotationAnimation;
-  int _currentPage = 0;
 
   @override
   void initState() {
@@ -107,9 +106,6 @@ class _OnboardingPageState extends State<OnboardingPage> with TickerProviderStat
         }
       },
       onChange: (index) {
-        setState(() {
-          _currentPage = index;
-        });
         // Reset rotation animation on page change
         _rotationController.reset();
         _rotationController.forward();

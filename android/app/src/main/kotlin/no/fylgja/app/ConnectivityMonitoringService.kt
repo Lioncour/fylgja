@@ -3,12 +3,15 @@ package no.fylgja.app
 import android.app.*
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -19,19 +22,29 @@ class ConnectivityMonitoringService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
     private var isMonitoring = false
+    private val wakeLockHandler = Handler(Looper.getMainLooper())
+    private val wakeLockRenewal = object : Runnable {
+        override fun run() {
+            renewWakeLock()
+            wakeLockHandler.postDelayed(this, WAKE_LOCK_RENEWAL_MS)
+        }
+    }
     
     override fun onCreate() {
         super.onCreate()
         Log.d(TAG, "===== SERVICE CREATED =====")
         
-        // Acquire wake lock to keep device awake in deep sleep
+        // Acquire wake lock to keep device awake in deep sleep. A timeout is
+        // always set as a safety net, and renewed on a schedule so monitoring
+        // survives searches longer than the timeout.
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = powerManager.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
             "Fylgja::ConnectivityMonitor"
-        )
-        wakeLock?.acquire(10 * 60 * 1000L) // 10 minutes
-        Log.d(TAG, "Wake lock acquired")
+        ).apply { setReferenceCounted(false) }
+        renewWakeLock()
+        wakeLockHandler.postDelayed(wakeLockRenewal, WAKE_LOCK_RENEWAL_MS)
+        Log.d(TAG, "Wake lock acquired and renewal scheduled")
         
         // Get connectivity manager
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -39,10 +52,14 @@ class ConnectivityMonitoringService : Service() {
         // Create foreground notification channel
         createNotificationChannel()
         
-        // Start as foreground service
-        startForeground(NOTIFICATION_ID, createNotification())
+        // Start as foreground service with explicit type for API 34+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, createNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, createNotification())
+        }
         
-        Log.d(TAG, "Service started as foreground service")
+        Log.d(TAG, "Service started as foreground service with specialUse type")
     }
     
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -120,6 +137,30 @@ class ConnectivityMonitoringService : Service() {
         Log.d(TAG, "Network callback registered")
     }
     
+    /// Re-arms the wake lock timeout. The lock is not reference counted, so a
+    /// repeated acquire simply extends the deadline instead of stacking.
+    private fun renewWakeLock() {
+        try {
+            wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error renewing wake lock: ${e.message}")
+        }
+    }
+    
+    private fun releaseWakeLock() {
+        wakeLockHandler.removeCallbacks(wakeLockRenewal)
+        try {
+            wakeLock?.let { lock ->
+                if (lock.isHeld) {
+                    lock.release()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error releasing wake lock: ${e.message}")
+        }
+        wakeLock = null
+    }
+    
     private fun stopMonitoring() {
         isMonitoring = false
         Log.d(TAG, "Stopping monitoring...")
@@ -141,9 +182,14 @@ class ConnectivityMonitoringService : Service() {
         // Trigger the existing NotificationHelper
         NotificationHelper(this).showCoverageNotification()
         
-        // CRITICAL: Send broadcast to Flutter so UI knows coverage was found
-        val intent = Intent("no.fylgja.app.COVERAGE_FOUND")
-        intent.putExtra("timestamp", System.currentTimeMillis())
+        // Tell the Flutter UI that coverage was found. EXTRA_ALERT_ALREADY_STARTED
+        // stops CoverageReceiver from starting a second alert on top of the one
+        // we just started, and the package scope keeps the broadcast in-app.
+        val intent = Intent(CoverageReceiver.ACTION_COVERAGE_FOUND).apply {
+            `package` = packageName
+            putExtra("timestamp", System.currentTimeMillis())
+            putExtra(CoverageReceiver.EXTRA_ALERT_ALREADY_STARTED, true)
+        }
         sendBroadcast(intent)
         Log.d(TAG, "Broadcast sent to Flutter: coverage found")
         
@@ -154,11 +200,11 @@ class ConnectivityMonitoringService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Connectivity Monitoring",
-                NotificationManager.IMPORTANCE_LOW
+                "Dekningsovervåking",
+                NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Monitors network connectivity"
-                setShowBadge(false)
+                description = "Varsler deg når Fylgja aktivt overvåker nettverksdekning"
+                setShowBadge(true)
             }
             
             val notificationManager = getSystemService(NotificationManager::class.java)
@@ -168,12 +214,24 @@ class ConnectivityMonitoringService : Service() {
     }
     
     private fun createNotification(): Notification {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this, 0, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Fylgja ser etter dekning")
-            .setContentText("Appen kjører i bakgrunnen og overvåker nettverksdekning")
+            .setContentTitle("Fylgja søker etter dekning")
+            .setContentText("Trykk for å åpne appen • Overvåker nettverksdekning aktivt")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(pendingIntent)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
     
@@ -182,13 +240,15 @@ class ConnectivityMonitoringService : Service() {
     override fun onDestroy() {
         Log.d(TAG, "===== SERVICE DESTROYED =====")
         stopMonitoring()
-        wakeLock?.release()
+        releaseWakeLock()
         super.onDestroy()
     }
     
     companion object {
         private const val CHANNEL_ID = "connectivity_monitoring_channel"
         private const val NOTIFICATION_ID = 889
+        private const val WAKE_LOCK_TIMEOUT_MS = 15 * 60 * 1000L
+        private const val WAKE_LOCK_RENEWAL_MS = 10 * 60 * 1000L
         
         const val ACTION_START_MONITORING = "no.fylgja.app.START_MONITORING"
         const val ACTION_STOP_MONITORING = "no.fylgja.app.STOP_MONITORING"

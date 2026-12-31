@@ -4,6 +4,7 @@ import '../viewmodels/main_viewmodel.dart';
 import '../theme/app_theme.dart';
 import '../models/search_state.dart';
 import '../utils/haptic_feedback.dart';
+import '../utils/logger.dart';
 import '../services/native_notification_service.dart';
 import 'about_page.dart';
 import 'settings_page.dart';
@@ -18,11 +19,8 @@ class MainPage extends StatefulWidget {
 class _MainPageState extends State<MainPage> with TickerProviderStateMixin {
   late AnimationController _rotationController;
   late AnimationController _pulseController;
-  late AnimationController _modalPulseController;
   late Animation<double> _rotationAnimation;
   late Animation<double> _pulseAnimation;
-  late Animation<double> _modalPulseAnimation;
-  bool _hasShownOnboarding = false;
   bool _isModalShowing = false;
 
   @override
@@ -52,37 +50,12 @@ class _MainPageState extends State<MainPage> with TickerProviderStateMixin {
       curve: Curves.easeInOut,
     ));
     _pulseController.repeat(reverse: true);
-
-    _modalPulseController = AnimationController(
-      duration: const Duration(milliseconds: 2000),
-      vsync: this,
-    );
-    _modalPulseAnimation = Tween<double>(
-      begin: 0.8,
-      end: 1.2,
-    ).animate(CurvedAnimation(
-      parent: _modalPulseController,
-      curve: Curves.easeInOut,
-    ));
-
-    _checkOnboarding();
-  }
-
-  Future<void> _checkOnboarding() async {
-    // Check if user has seen onboarding
-    // For now, we'll show it once per session
-    if (!_hasShownOnboarding) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        // Show onboarding on first launch (you can add SharedPreferences check here)
-      });
-    }
   }
 
   @override
   void dispose() {
     _rotationController.dispose();
     _pulseController.dispose();
-    _modalPulseController.dispose();
     super.dispose();
   }
 
@@ -114,35 +87,16 @@ class _MainPageState extends State<MainPage> with TickerProviderStateMixin {
           _updateRotationAnimation(viewModel.state);
 
           // Show coverage found modal (only once, and not if paused)
-          print('MainPage: ===== BUILD CHECK =====');
-          print('MainPage: Current state: ${viewModel.state}');
-          print('MainPage: isModalShowing: $_isModalShowing');
-          
           if (viewModel.state == SearchState.coverageFound && !_isModalShowing) {
-            print('MainPage: Conditions met to show modal - coverageFound and not showing');
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              print('MainPage: PostFrameCallback - state: ${viewModel.state}, isModalShowing: $_isModalShowing, mounted: $mounted');
-              if (mounted && viewModel.state == SearchState.coverageFound && !_isModalShowing && viewModel.state != SearchState.paused) {
-                print('MainPage: ✅ Showing coverage modal');
+              if (mounted && viewModel.state == SearchState.coverageFound && !_isModalShowing) {
                 _showCoverageFoundDialog(context, viewModel);
-              } else {
-                print('MainPage: ❌ Not showing modal - state: ${viewModel.state}, isModalShowing: $_isModalShowing, mounted: $mounted');
               }
             });
           } else if (viewModel.state == SearchState.paused) {
-            // When paused, ALWAYS keep modal flag true to prevent reopening
-            if (!_isModalShowing) {
-              print('MainPage: ⚠️ State is paused but modal flag is false - setting to true');
-            }
+            // When paused, keep the modal flag set so a rebuild cannot reopen it
             _isModalShowing = true;
-            print('MainPage: State is paused, keeping modal flag true to prevent reopening');
-          } else if (viewModel.state == SearchState.idle) {
-            // Always reset when idle
-            _isModalShowing = false;
-            print('MainPage: State is idle, modal flag reset');
           } else if (viewModel.state != SearchState.coverageFound) {
-            // Reset modal flag when state changes away from coverageFound (but not when pausing or going to idle)
-            print('MainPage: Resetting modal flag - state changed to: ${viewModel.state}');
             _isModalShowing = false;
           }
 
@@ -472,7 +426,11 @@ class _MainPageState extends State<MainPage> with TickerProviderStateMixin {
                       ? null
                       : () async {
                           await HapticFeedbackUtil.mediumImpact();
-                          await viewModel.startSearch();
+                          if (viewModel.state == SearchState.searching) {
+                            await viewModel.stopSearch();
+                          } else {
+                            await viewModel.startSearch();
+                          }
                         },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: viewModel.state == SearchState.searching
@@ -746,16 +704,9 @@ class _MainPageState extends State<MainPage> with TickerProviderStateMixin {
   }
 
   void _showCoverageFoundDialog(BuildContext context, MainViewModel viewModel) {
-    if (_isModalShowing) {
-      print('MainPage: Modal already showing, skipping');
-      return;
-    }
+    if (_isModalShowing) return;
     
-    print('MainPage: ===== SHOWING COVERAGE MODAL =====');
-    print('MainPage: Current state: ${viewModel.state}');
-    print('MainPage: isModalShowing before: $_isModalShowing');
     _isModalShowing = true;
-    print('MainPage: isModalShowing after: $_isModalShowing');
     
     showModalBottomSheet(
       context: context,
@@ -829,29 +780,16 @@ class _MainPageState extends State<MainPage> with TickerProviderStateMixin {
                       Expanded(
                         child: ElevatedButton(
                           onPressed: () async {
-                            print('MainPage: ===== PAUSE BUTTON PRESSED IN MODAL =====');
-                            print('MainPage: Current state: ${viewModel.state}');
-                            
                             await HapticFeedbackUtil.mediumImpact();
                             
-                            // CRITICAL: Set flag and pause search FIRST (changes state to paused)
-                            // This ensures state is paused before modal closes, preventing rebuild from showing modal again
+                            // Pause before closing: the state must already be
+                            // paused so the rebuild cannot reopen this modal.
                             _isModalShowing = true;
-                            print('MainPage: Set isModalShowing to TRUE');
-                            
-                            // Pause search immediately - this changes state to paused
-                            print('MainPage: Calling pauseSearch to change state to paused...');
                             await viewModel.pauseSearch();
-                            print('MainPage: State after pauseSearch: ${viewModel.state}');
                             
-                            // Now close the modal - state is already paused, so rebuild won't show modal
                             if (context.mounted) {
-                              print('MainPage: Closing modal (state is already paused)');
-                              Navigator.of(context).pop();
-                              print('MainPage: Modal closed');
+                              Navigator.of(context).pop('paused');
                             }
-                            
-                            print('MainPage: ===== PAUSE BUTTON HANDLING COMPLETE =====');
                           },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFF4B3C52),
@@ -868,62 +806,25 @@ class _MainPageState extends State<MainPage> with TickerProviderStateMixin {
                       Expanded(
                         child: ElevatedButton(
                           onPressed: () async {
-                            print('MainPage: ===== OK BUTTON PRESSED IN MODAL =====');
-                            print('MainPage: Current state: ${viewModel.state}');
-                            print('MainPage: isModalShowing before: $_isModalShowing');
-                            
                             await HapticFeedbackUtil.mediumImpact();
                             
-                            // CRITICAL: Stop sound and vibration IMMEDIATELY when OK is pressed
-                            print('MainPage: ===== STOPPING SOUND AND VIBRATION IMMEDIATELY =====');
-                            print('MainPage: Timestamp: ${DateTime.now().toIso8601String()}');
+                            // Silence the alarm before anything else - the user
+                            // is standing there with a screaming phone.
                             try {
-                              print('MainPage: Calling NativeNotificationService.stopSound() - FIRST TIME');
                               await NativeNotificationService.stopSound();
-                              print('MainPage: First stopSound() completed');
-                              
-                              await Future.delayed(const Duration(milliseconds: 50));
-                              
-                              print('MainPage: Calling NativeNotificationService.stopSound() - SECOND TIME');
-                              await NativeNotificationService.stopSound();
-                              print('MainPage: Second stopSound() completed');
-                              
-                              print('MainPage: Calling NativeNotificationService.cancelNotification()');
                               await NativeNotificationService.cancelNotification();
-                              print('MainPage: cancelNotification() completed');
-                              
-                              print('MainPage: ===== SOUND AND VIBRATION STOP COMPLETE =====');
-                            } catch (e, stackTrace) {
-                              print('MainPage: ERROR stopping sound/vibration: $e');
-                              print('MainPage: Stack trace: $stackTrace');
+                            } catch (e) {
+                              AppLogger.error('Error stopping sound from modal', e);
                             }
                             
-                            // Set flag to prevent reopening BEFORE closing
                             _isModalShowing = true;
-                            print('MainPage: Set isModalShowing to true to prevent reopening');
                             
-                            // Close modal first and return a value to indicate button press
                             if (context.mounted) {
-                              print('MainPage: Closing modal...');
                               Navigator.of(context).pop('ok_pressed');
-                              print('MainPage: Modal closed');
                             }
                             
-                            // Wait a moment for modal to fully close
-                            await Future.delayed(const Duration(milliseconds: 200));
-                            
-                            // Stop search - this will change state to idle
-                            print('MainPage: Calling stopSearch...');
                             await viewModel.stopSearch();
-                            print('MainPage: stopSearch completed, state should be idle now');
-                            
-                            // Wait for state to fully change
-                            await Future.delayed(const Duration(milliseconds: 300));
-                            
-                            // Reset flag after state has changed
                             _isModalShowing = false;
-                            print('MainPage: Reset isModalShowing to false');
-                            print('MainPage: ===== OK BUTTON HANDLING COMPLETE =====');
                           },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: AppTheme.indicatorAndIcon,
@@ -945,37 +846,15 @@ class _MainPageState extends State<MainPage> with TickerProviderStateMixin {
         );
       },
     ).then((value) async {
-      // Modal was dismissed (either by swipe or button press)
-      print('MainPage: ===== MODAL DISMISSED =====');
-      print('MainPage: Return value: $value');
-      print('MainPage: Current state: ${viewModel.state}');
-      
-      // If modal was dismissed by swipe (value is null) and state is still coverageFound, stop search
-      // OK button returns 'ok_pressed', so null means swipe
+      // A null result means the sheet was swiped away, which we treat exactly
+      // like the OK button. The buttons return their own value and have
+      // already handled the flag themselves.
       if (value == null && viewModel.state == SearchState.coverageFound) {
-        print('MainPage: Modal dismissed by swipe - stopping search (same as OK button)');
         _isModalShowing = true;
-        
-        // Wait a moment for modal to fully close
-        await Future.delayed(const Duration(milliseconds: 200));
-        
-        // Stop search - this will change state to idle (same as OK button)
-        print('MainPage: Calling stopSearch...');
         await viewModel.stopSearch();
-        print('MainPage: stopSearch completed');
-        
-        // Wait for state to fully change
-        await Future.delayed(const Duration(milliseconds: 300));
-        
         _isModalShowing = false;
-        print('MainPage: Reset isModalShowing to false');
-      } else if (value == 'ok_pressed') {
-        // OK button was pressed - flag already reset in button handler
-        print('MainPage: OK button was pressed - flag already handled');
-      } else {
-        // Other dismissal (shouldn't happen)
+      } else if (value == null) {
         _isModalShowing = false;
-        print('MainPage: Reset isModalShowing to false');
       }
     });
   }

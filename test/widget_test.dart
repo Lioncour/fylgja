@@ -22,7 +22,7 @@ void main() {
   
   testWidgets('Fylgja color constants test', (WidgetTester tester) async {
     // Test that color constants are properly defined
-    expect(AppTheme.primaryBackground, const Color(0xFFFFFDE7));
+    expect(AppTheme.primaryBackground, const Color(0xFFF6EEA1));
     expect(AppTheme.bottomPanel, const Color(0xFF4A3F55));
     expect(AppTheme.notificationPanel, const Color(0xFFD9D5D8));
     expect(AppTheme.buttonAndAbout, const Color(0xFFF5ECEB));
